@@ -68,6 +68,23 @@ usertrap(void)
     syscall();
   } else if((which_dev = devintr()) != 0){
     // ok
+    //TODO:gzx---------------------------------------------
+  } else if(r_scause() == 12 || r_scause() == 13 || r_scause() == 15){
+    // 【新增】处理 Page Fault (指令缺页、加载缺页、存储缺页)
+    
+    // 1. 获取引发故障的虚拟地址
+    uint64 va = r_stval();
+    
+    // 2. 调用 vmfault 函数尝试分配物理内存并修复页表
+    int read = (r_scause() == 15) ? 0 : 1; 
+    // 注意：如果你前置实验中的 vmfault 参数不同，请自行调整
+    if(vmfault(p->pagetable, va, read) != 0) {
+      // 3. 错误处理：如果 vmfault 执行失败（比如越界访问）
+      // 打印错误信息，并将进程标记为 killed
+      printf("usertrap(): page fault failed, pid=%d, va=0x%lx\n", p->pid, va);
+      setkilled(p);
+    }
+    //------------------------------------------------------
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

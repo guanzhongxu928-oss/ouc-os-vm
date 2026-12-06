@@ -133,7 +133,14 @@ found:
   }
 
   // TODO: allocate a user syscall page
+ if((p->usyscall = (struct usyscall *)kalloc()) == 0){
+    freeproc(p);
+    release(&p->lock);
+    return 0;
+  }
 
+  // 【修改点 1】解除注释，将分配好的 pid 写入物理页
+  p->usyscall->pid = p->pid;
 
   // An empty user page table.
   p->pagetable = proc_pagetable(p);
@@ -149,6 +156,7 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
+   printf("USYSCALL VA : %p\n", (void*)p->usyscall);
   return p;
 }
 
@@ -159,6 +167,10 @@ static void
 freeproc(struct proc *p)
 {
   // TODO: free the user syscall page
+  if(p->usyscall)
+    kfree((void*)p->usyscall);
+  p->usyscall = 0;
+
   if(p->trapframe)
     kfree((void*)p->trapframe);
   p->trapframe = 0;
@@ -207,7 +219,17 @@ proc_pagetable(struct proc *p)
   }
 
   // TODO: map the user syscall page
-
+  if(mappages(pagetable, USYSCALL, PGSIZE,
+              (uint64)(p->usyscall), PTE_R | PTE_U) < 0){
+    // 3. 错误处理：如果当前映射失败，需要撤销之前已经成功的映射（即 TRAPFRAME 和 TRAMPOLINE）
+    // 注意：uvmunmap 的最后一个参数为 0，表示只解除页表映射，不释放物理内存页
+    uvmunmap(pagetable, TRAPFRAME, 1, 0);
+    uvmunmap(pagetable, TRAMPOLINE, 1, 0);
+    
+    // 最后释放空页表结构
+    uvmfree(pagetable, 0);
+    return 0;
+  }
   return pagetable;
 }
 
@@ -217,6 +239,8 @@ void
 proc_freepagetable(pagetable_t pagetable, uint64 sz)
 {
   //TODO: unmap the user syscall page
+  uvmunmap(pagetable, USYSCALL, 1, 0); 
+
   uvmunmap(pagetable, TRAMPOLINE, 1, 0);
   uvmunmap(pagetable, TRAPFRAME, 1, 0);
   uvmfree(pagetable, sz);

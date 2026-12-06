@@ -45,8 +45,11 @@ sys_sbrk(void)
   argint(0, &n);
   addr = myproc()->sz;
 
-  if(growproc(n) < 0)
-    return -1;
+
+  //确保当前在懒惰分配模式
+  myproc()->sz += n;
+  // if(growproc(n) < 0)
+  //   return -1;
 
   return addr;
 }
@@ -110,9 +113,17 @@ sys_vmprint(void)
 }
 
 // TODO: print pte\pa pages\offset\PA for the given virtual address.
+// kernel/sysproc.c 末尾添加
 uint64
-sys_vmlookup(void)
+sys_uvmlookup(void)
 {
-    //struct proc *p = myproc(); 
-    return 0;
+  uint64 va;
+  // 获取用户态传来的第一个参数（虚拟地址）
+  argaddr(0, &va);
+  
+  // 调用 vmllookup 解析地址
+  uint64 pa = vmllookup(myproc()->pagetable, va);
+  
+  // 返回给用户态
+  return pa;
 }

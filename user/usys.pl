@@ -43,4 +43,5 @@ entry("sbrk");
 entry("pause");
 entry("uptime");
 entry("vmprint");
+entry("uvmlookup");
 # you found me, well done

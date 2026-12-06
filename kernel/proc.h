@@ -81,6 +81,10 @@ struct trapframe {
 
 enum procstate { UNUSED, USED, SLEEPING, RUNNABLE, RUNNING, ZOMBIE };
 
+
+struct usyscall {
+  int pid;  // 用于保存当前进程的 pid
+};
 // Per-process state
 struct proc {
   struct spinlock lock;
@@ -106,5 +110,6 @@ struct proc {
   char name[16];               // Process name (debugging)
 
   // TODO: add a field to support ugetpid()
+  struct usyscall *usyscall;
   // it can save pid in kernel space, and then copy it to user space when ugetpid() is called.
 };

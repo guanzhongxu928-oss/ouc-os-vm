@@ -21,4 +21,6 @@
 #define SYS_mkdir  20
 #define SYS_close  21
 #define SYS_vmprint  22
+// kernel/syscall.h
+#define SYS_uvmlookup 23
 // almost there

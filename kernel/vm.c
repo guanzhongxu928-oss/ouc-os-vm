@@ -449,9 +449,59 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 // that was lazily allocated in sys_sbrk().
 // returns 0 if va is invalid or already mapped, or if
 // out of physical memory, and physical address if successful.
+// uint64
+// vmfault(pagetable_t pagetable, uint64 va, int read)
+// {
+//   return 0;
+// }
+// 当用户程序访问一个尚未建立映射的虚拟地址时，
+// vmfault()完成缺页处理
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
+  // TODO(C2): implement lazy allocation on page fault.
+  
+  // 获取当前进程，用于判断地址是否越界
+  struct proc *p = myproc();
+  
+  // 1. 判断故障地址是否合法
+  // 如果地址超过了进程当前分配的内存大小 (p->sz)，或者超出了 RISC-V 的最大虚拟地址，说明是非法访问
+  if(va >= p->sz || va >= MAXVA){
+    printf("vmfault failed: va=0x%lx, sz=0x%lx\n", va, p->sz);
+    return -1;
+  }
+    
+
+  // 2. 由故障地址定位到PAGE (向下对齐)
+  va = PGROUNDDOWN(va);
+
+  // 3. 判断页面是否存在有效映射 (查页表)
+  pte_t *pte = walk(pagetable, va, 0);
+  // 如果 PTE 存在，且 Valid 位为 1，说明已经映射过了（不应该走到这里）
+  if(pte != 0 && (*pte & PTE_V))
+    return -1; 
+
+  // 4. ---若未映射，需要分配一个物理页 (kalloc())
+  uint64 pa = (uint64)kalloc();
+  if(pa == 0)
+    return -1; // 物理内存耗尽
+
+  // 5. ---初始化新的page
+  // 必须将新分配的页清零，防止用户程序读到上一个进程残留的脏数据
+  memset((char *)pa, 0, PGSIZE);
+
+  // 6. ---并建立映射 (mappages())
+  // 权限位：用户可读、可写、可执行 (通常懒分配直接给 PTE_U | PTE_R | PTE_W 即可)
+  // 如果实验严格要求根据 read 参数设置权限（如 COW 实验），可在此处做 if 判断
+  int perm = PTE_U | PTE_R | PTE_W; 
+  
+  if(mappages(pagetable, va, PGSIZE, pa, perm) != 0) {
+    // 7. 必要的错误处理
+    // 如果建立映射失败（例如页表本身无法分配内存），必须把刚才 kalloc 的物理页释放掉，否则会内存泄漏
+    kfree((void *)pa);
+    return -1;
+  }
+
   return 0;
 }
 
@@ -470,34 +520,66 @@ ismapped(pagetable_t pagetable, uint64 va)
 
 // TODO: Print the page table.
 static void
-vmprint_walk(pagetable_t pagetable,int level)
+vmprint_walk(pagetable_t pagetable, int level)
 {
   for(int i = 0; i < 512; i++){
     pte_t pte = pagetable[i];
     
-    // Skip invalid page table entries.
+    // 跳过无效的 PTE
     if((pte & PTE_V) == 0)
       continue;
-    // TODO:
-    // Print indentation according to the current level.
+      
+    // 如果 PTE 有效，根据当前的 level 打印缩进和内容
+    if(level == 2){
+      printf("..%d: Pte 0x%lx PA 0x%lx\n", i, pte, PTE2PA(pte));
+    } else if(level == 1){
+      printf(".. ..%d: Pte 0x%lx PA 0x%lx\n", i, pte, PTE2PA(pte));
+    } else if(level == 0){
+      printf(".. .. ..%d: Pte 0x%lx PA 0x%lx\n", i, pte, PTE2PA(pte));
+    }
 
-    // TODO:
-    // Print the PTE index, PTE value and physical address.
-
-    // TODO:
-    // Determine whether this PTE points to a lower-level
-    // page table or represents a leaf mapping.
-
-    // TODO:
-    // If this PTE points to a lower-level page table,
-    // recursively print that page table.
+    // 只要不是最底层（Level 0），就说明这个 PTE 指向下一级页表，需要递归
+    if(level > 0){
+      // 注意：这里调用的是 vmprint_walk，千万不要写成之前报错的 vmprint_recursive 了
+      vmprint_walk((pagetable_t)PTE2PA(pte), level - 1);
+    }
   }
 }
 
 void
 vmprint(pagetable_t pagetable)
 {
-  printf("===OUC===c1: Print Page table ===\n");
-  printf("\nTODO: <vm.c> Printing the Page table %p\n", pagetable);
-  vmprint_walk(pagetable, 0);
+  // 删掉原代码里的 TODO 字样
+  // 使用 %016lx 确保补齐 16 位（匹配示例中的 0x00000000...）
+  printf("Printing the Page table 0x%016lx\n", (uint64)pagetable);
+  
+  // 【核心修改】Sv39 页表最高级是 Level 2，所以初始必须传 2
+  vmprint_walk(pagetable, 2); 
+}
+
+// kernel/vm.c 末尾添加
+uint64
+vmllookup(pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte;
+  uint64 pa;
+
+  // 1. 检查虚拟地址是否越界
+  if(va >= MAXVA)
+    return 0;
+
+  // 2. 遍历页表寻找 PTE (Page Table Entry)
+  pte = walk(pagetable, va, 0);
+  
+  // 3. 如果 PTE 不存在，或者 Valid 位为 0，说明未映射
+  if(pte == 0)
+    return 0;
+  if((*pte & PTE_V) == 0)
+    return 0;
+  
+  // 4. 获取物理页基址 (PTE2PA 将 PTE 转换为物理地址)
+  pa = PTE2PA(*pte);
+  
+  // 5. 物理地址 = 物理页基址 + 页内偏移量
+  return pa + (va & (PGSIZE - 1));
 }

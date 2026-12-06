@@ -51,3 +51,8 @@ void printf(const char*, ...) __attribute__ ((format (printf, 1, 2)));
 // umalloc.c
 void* malloc(uint);
 void free(void*);
+
+
+// user/user.h
+// 在文件合适位置加上
+uint64 uvmlookup(uint64 va);
