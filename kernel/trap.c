@@ -85,6 +85,10 @@ usertrap(void)
       setkilled(p);
     }
     //------------------------------------------------------
+  } else if(r_scause() == 13 || r_scause() == 15){
+  uint64 va = r_stval();
+  if(vmfault(p->pagetable, va, r_scause() == 13) != 0)
+    setkilled(p);
   } else {
     printf("usertrap(): unexpected scause 0x%lx pid=%d\n", r_scause(), p->pid);
     printf("            sepc=0x%lx stval=0x%lx\n", r_sepc(), r_stval());

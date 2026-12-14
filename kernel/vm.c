@@ -198,17 +198,32 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
 
-  for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
-    if((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
-      continue;   
-    if((*pte & PTE_V) == 0)  // has physical page been allocated?
-      continue;
-    if(do_free){
-      uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
-    }
+  // for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
+  //   if((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
+  //     continue;   
+  //   if((*pte & PTE_V) == 0)  // has physical page been allocated?
+  //     continue;
+  //   if(do_free){
+  //     uint64 pa = PTE2PA(*pte);
+  //     kfree((void*)pa);
+  //   }
+  //   *pte = 0;
+  // }
+
+  //------------------------
+  for(a = va; a < va + npages * PGSIZE; a += PGSIZE){
+    if((pte = walk(pagetable, a, 0)) == 0)
+      panic("uvmunmap: walk");
+    if((*pte & PTE_V) == 0)
+      continue;                               // C2：lazy 空洞，跳过
+    if(PTE_FLAGS(*pte) == PTE_V)
+      panic("uvmunmap: not a leaf");
+
+    if(do_free)
+      kfree((void*)PTE2PA(*pte));             // C3：计数减一，而非直接回收
     *pte = 0;
   }
+  //-----------------------------------
 }
 
 // Allocate PTEs and physical memory to grow a process from oldsz to
@@ -293,35 +308,68 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 // physical memory.
 // returns 0 on success, -1 on failure.
 // frees any allocated pages on failure.
+// int
+// uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
+// {
+//   pte_t *pte;
+//   uint64 pa, i;
+//   uint flags;
+//   char *mem;
+
+//   for(i = 0; i < sz; i += PGSIZE){
+//     if((pte = walk(old, i, 0)) == 0)
+//       continue;   // page table entry hasn't been allocated
+//     if((*pte & PTE_V) == 0)
+//       continue;   // physical page hasn't been allocated
+//     pa = PTE2PA(*pte);
+//     flags = PTE_FLAGS(*pte);
+//     if((mem = kalloc()) == 0)
+//       goto err;
+//     memmove(mem, (char*)pa, PGSIZE);
+//     if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
+//       kfree(mem);
+//       goto err;
+//     }
+//   }
+//   return 0;
+
+//  err:
+//   uvmunmap(new, 0, i / PGSIZE, 1);
+//   return -1;
+// }
+// kernel/vm.c —— 改造后的 uvmcopy()
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
-      continue;   // page table entry hasn't been allocated
+      continue;                     // C2：lazy 页可能尚未映射
     if((*pte & PTE_V) == 0)
-      continue;   // physical page hasn't been allocated
-    pa = PTE2PA(*pte);
-    flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
-    }
+      continue;
+
+    pa    = PTE2PA(*pte);
+    flags = (PTE_FLAGS(*pte) & ~PTE_W) | PTE_COW;
+
+    if(mappages(new, i, PGSIZE, pa, flags) != 0)
+      goto err;                     // 子进程映射失败：回滚
+
+    *pte = PA2PTE(pa) | flags;      // 父进程同样改为只读共享
+    pgrefinc(pa);                   // 共享者 +1
   }
+
+  sfence_vma();                     // 父页表权限刚被修改，刷新 TLB
   return 0;
 
  err:
   uvmunmap(new, 0, i / PGSIZE, 1);
   return -1;
 }
+
+
 
 // mark a PTE invalid for user access.
 // used by exec for the user stack guard page.
@@ -339,6 +387,42 @@ uvmclear(pagetable_t pagetable, uint64 va)
 // Copy from kernel to user.
 // Copy len bytes from src to virtual address dstva in a given page table.
 // Return 0 on success, -1 on error.
+// int
+// copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
+// {
+//   uint64 n, va0, pa0;
+//   pte_t *pte;
+
+//   while(len > 0){
+//     va0 = PGROUNDDOWN(dstva);
+//     if(va0 >= MAXVA)
+//       return -1;
+  
+//     pa0 = walkaddr(pagetable, va0);
+//     if(pa0 == 0) {
+//       if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+//         return -1;
+//       }
+//     }
+
+//     pte = walk(pagetable, va0, 0);
+//     // forbid copyout over read-only user text pages.
+//     if((*pte & PTE_W) == 0)
+//       return -1;
+      
+//     n = PGSIZE - (dstva - va0);
+//     if(n > len)
+//       n = len;
+//     memmove((void *)(pa0 + (dstva - va0)), src, n);
+
+//     len -= n;
+//     src += n;
+//     dstva = va0 + PGSIZE;
+//   }
+//   return 0;
+// }
+
+//--------------------------
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
@@ -347,33 +431,25 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
-    if(va0 >= MAXVA)
+    pte = walk(pagetable, va0, 0);
+    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
       return -1;
-  
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-        return -1;
-      }
+
+    if(*pte & PTE_COW){                 // 关键：内核写共享页前先复制
+      if(cowfault(pagetable, va0) != 0)
+      return -1;
     }
 
-    pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
-    if((*pte & PTE_W) == 0)
-      return -1;
-      
+    pa0 = PTE2PA(*pte);
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
-
-    len -= n;
-    src += n;
-    dstva = va0 + PGSIZE;
+    len -= n;  src += n;  dstva = va0 + PGSIZE;
   }
   return 0;
 }
-
+//------------------------------------------
 // Copy from user to kernel.
 // Copy len bytes to dst from virtual address srcva in a given page table.
 // Return 0 on success, -1 on error.
@@ -456,52 +532,39 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 // }
 // 当用户程序访问一个尚未建立映射的虚拟地址时，
 // vmfault()完成缺页处理
+// 
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
-  // TODO(C2): implement lazy allocation on page fault.
-  
-  // 获取当前进程，用于判断地址是否越界
-  struct proc *p = myproc();
-  
-  // 1. 判断故障地址是否合法
-  // 如果地址超过了进程当前分配的内存大小 (p->sz)，或者超出了 RISC-V 的最大虚拟地址，说明是非法访问
-  if(va >= p->sz || va >= MAXVA){
-    printf("vmfault failed: va=0x%lx, sz=0x%lx\n", va, p->sz);
+  pte_t *pte;
+  char *mem;
+
+  if(va >= MAXVA)
     return -1;
-  }
-    
 
-  // 2. 由故障地址定位到PAGE (向下对齐)
-  va = PGROUNDDOWN(va);
+  va  = PGROUNDDOWN(va);
+  pte = walk(pagetable, va, 0);
 
-  // 3. 判断页面是否存在有效映射 (查页表)
-  pte_t *pte = walk(pagetable, va, 0);
-  // 如果 PTE 存在，且 Valid 位为 1，说明已经映射过了（不应该走到这里）
-  if(pte != 0 && (*pte & PTE_V))
-    return -1; 
-
-  // 4. ---若未映射，需要分配一个物理页 (kalloc())
-  uint64 pa = (uint64)kalloc();
-  if(pa == 0)
-    return -1; // 物理内存耗尽
-
-  // 5. ---初始化新的page
-  // 必须将新分配的页清零，防止用户程序读到上一个进程残留的脏数据
-  memset((char *)pa, 0, PGSIZE);
-
-  // 6. ---并建立映射 (mappages())
-  // 权限位：用户可读、可写、可执行 (通常懒分配直接给 PTE_U | PTE_R | PTE_W 即可)
-  // 如果实验严格要求根据 read 参数设置权限（如 COW 实验），可在此处做 if 判断
-  int perm = PTE_U | PTE_R | PTE_W; 
-  
-  if(mappages(pagetable, va, PGSIZE, pa, perm) != 0) {
-    // 7. 必要的错误处理
-    // 如果建立映射失败（例如页表本身无法分配内存），必须把刚才 kalloc 的物理页释放掉，否则会内存泄漏
-    kfree((void *)pa);
+  // 已映射：只可能是“写一页 COW 页”
+  if(pte != 0 && (*pte & PTE_V)){
+    if(!read && (*pte & PTE_COW))
+      return cowfault(pagetable, va);
     return -1;
   }
 
+  // 未映射：C2 的 lazy allocation
+  if(va >= myproc()->sz)
+    return -1;
+
+  mem = kalloc();                 // ← mem 在这里用上
+  if(mem == 0)
+    return -1;
+  memset(mem, 0, PGSIZE);
+  if(mappages(pagetable, va, PGSIZE, (uint64)mem,
+              PTE_W | PTE_R | PTE_U | PTE_X) != 0){
+    kfree(mem);
+    return -1;
+  }
   return 0;
 }
 
@@ -582,4 +645,28 @@ vmllookup(pagetable_t pagetable, uint64 va)
   
   // 5. 物理地址 = 物理页基址 + 页内偏移量
   return pa + (va & (PGSIZE - 1));
+}
+
+//------------------------------
+uint64
+cowfault(pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte = walk(pagetable, va, 0);
+  uint64 pa, flags;
+  char *mem;
+
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_COW) == 0)
+    return -1;
+
+  pa    = PTE2PA(*pte);
+  flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
+
+  if((mem = kalloc()) == 0)
+    return -1;                          // 内存不足：交给上层杀进程
+
+  memmove(mem, (char*)pa, PGSIZE);      // 复制旧页
+  *pte = PA2PTE((uint64)mem) | flags;   // 直接改写 PTE，不能调用 mappages
+  kfree((void*)pa);                     // 旧页引用计数减一
+  sfence_vma();
+    return 0;
 }
