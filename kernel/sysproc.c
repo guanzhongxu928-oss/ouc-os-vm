@@ -40,17 +40,25 @@ uint64
 sys_sbrk(void)
 {
   uint64 addr;
+  int t;
   int n;
 
   argint(0, &n);
+  argint(1, &t);
   addr = myproc()->sz;
 
-
-  //确保当前在懒惰分配模式
-  myproc()->sz += n;
-  // if(growproc(n) < 0)
-  //   return -1;
-
+  if(t == SBRK_EAGER || n < 0) {
+    if(growproc(n) < 0) {
+      return -1;
+    }
+  } else {
+    // Lazily allocate memory for this process: increase its memory
+    // size but don't allocate memory. If the processes uses the
+    // memory, vmfault() will allocate it.
+    if(addr + n < addr)
+      return -1;
+    myproc()->sz += n;
+  }
   return addr;
 }
 
@@ -112,18 +120,33 @@ sys_vmprint(void)
   return 0;
 }
 
-// TODO: print pte\pa pages\offset\PA for the given virtual address.
-// kernel/sysproc.c 末尾添加
 uint64
 sys_uvmlookup(void)
 {
-  uint64 va;
-  // 获取用户态传来的第一个参数（虚拟地址）
-  argaddr(0, &va);
-  
-  // 调用 vmllookup 解析地址
-  uint64 pa = vmllookup(myproc()->pagetable, va);
-  
-  // 返回给用户态
-  return pa;
+    uint64 va;
+
+    argaddr(0, &va);
+
+    struct proc *p = myproc();
+    pagetable_t pagetable = p->pagetable;
+
+    pte_t *pte = walk(pagetable, va, 0);
+
+    if(pte == 0 || (*pte & PTE_V) == 0){
+        printf("VA 0x%lx: not mapped\n", va);
+        return 0;
+    }
+
+    uint64 pa_page = PTE2PA(*pte);
+    uint64 pa = walkaddr(pagetable, va);
+    uint64 offset = va & (PGSIZE - 1);
+    uint64 full_pa = pa + offset;
+
+    printf("VA     : 0x%lx\n", va);
+    printf("PTE          : 0x%lx\n", *pte);
+    printf("PA page      : 0x%lx\n", pa_page);
+    printf("offset       : 0x%lx\n", offset);
+    printf("PA           : 0x%lx\n", full_pa);
+
+    return 0;
 }
