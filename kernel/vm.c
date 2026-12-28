@@ -349,24 +349,24 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
     va0 = PGROUNDDOWN(dstva);
     if(va0 >= MAXVA)
       return -1;
-  
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
-        return -1;
-      }
-    }
 
     pte = walk(pagetable, va0, 0);
-    // forbid copyout over read-only user text pages.
+    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0){
+      if(vmfault(pagetable, va0, 0) != 0)
+        return -1;
+      pte = walk(pagetable, va0, 0);
+      if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+        return -1;
+    }
+
     if((*pte & PTE_W) == 0)
       return -1;
-      
+
+    pa0 = PTE2PA(*pte);
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
-
     len -= n;
     src += n;
     dstva = va0 + PGSIZE;
@@ -383,13 +383,25 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
   uint64 n, va0, pa0;
 
   while(len > 0){
+    // va0 = PGROUNDDOWN(srcva);
+    // pa0 = walkaddr(pagetable, va0);
+    // if(pa0 == 0) {
+    //   if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+    //     return -1;
+    //   }
+    // }
     va0 = PGROUNDDOWN(srcva);
+    if(va0 >= USYSCALL)      // USYSCALL 在 sz 之外，不作为系统调用缓冲区
+      return -1;
     pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+    if(pa0 == 0){
+      if(vmfault(pagetable, va0, 1) != 0)
         return -1;
-      }
+      pa0 = walkaddr(pagetable, va0);
+      if(pa0 == 0)
+        return -1;
     }
+    //----------------------
     n = PGSIZE - (srcva - va0);
     if(n > len)
       n = len;
@@ -413,10 +425,21 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
   int got_null = 0;
 
   while(got_null == 0 && max > 0){
+    // va0 = PGROUNDDOWN(srcva);
+    // pa0 = walkaddr(pagetable, va0);
+    // if(pa0 == 0)
+    //   return -1;
     va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
+    if(va0 >= USYSCALL)
       return -1;
+    pa0 = walkaddr(pagetable, va0);
+    if(pa0 == 0){
+      if(vmfault(pagetable, va0, 1) != 0)
+        return -1;
+      pa0 = walkaddr(pagetable, va0);
+      if(pa0 == 0)
+        return -1;
+    }
     n = PGSIZE - (srcva - va0);
     if(n > max)
       n = max;
@@ -467,7 +490,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   // 1. 判断故障地址是否合法
   // 如果地址超过了进程当前分配的内存大小 (p->sz)，或者超出了 RISC-V 的最大虚拟地址，说明是非法访问
   if(va >= p->sz || va >= MAXVA){
-    printf("vmfault failed: va=0x%lx, sz=0x%lx\n", va, p->sz);
+    //printf("vmfault failed: va=0x%lx, sz=0x%lx\n", va, p->sz);
     return -1;
   }
     
