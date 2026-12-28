@@ -353,24 +353,35 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
       continue;
 
     pa    = PTE2PA(*pte);
-    flags = (PTE_FLAGS(*pte) & ~PTE_W) | PTE_COW;
-    // //----------------------------
-    // flags = PTE_FLAGS(*pte);
-    // if(flags & PTE_W)
-    //   flags = (flags & ~PTE_W) | PTE_COW;   // 只有原本可写的页才是 COW 页
-    // //--------------------------
+    flags = PTE_FLAGS(*pte);
+    if(flags & PTE_W)
+      flags = (flags & ~PTE_W) | PTE_COW;   // 只有原本可写的页才是 COW 页
 
     if(mappages(new, i, PGSIZE, pa, flags) != 0)
       goto err;
 
-    // if(mappages(new, i, PGSIZE, pa, flags) != 0)
-    //   goto err;                     // 子进程映射失败：回滚
-
-    // *pte = PA2PTE(pa) | flags;      // 父进程同样改为只读共享
-    //-----------------------------------------
-    // if(flags & PTE_COW)
+    if(flags & PTE_COW)
       *pte = PA2PTE(pa) | flags;            // 父进程同样改为只读共享
-    pgrefinc(pa);                   // 共享者 +1
+    pgrefinc(pa);                           // 共享者 +1
+      // pa    = PTE2PA(*pte);
+    // flags = (PTE_FLAGS(*pte) & ~PTE_W) | PTE_COW;
+    // // //----------------------------
+    // // flags = PTE_FLAGS(*pte);
+    // // if(flags & PTE_W)
+    // //   flags = (flags & ~PTE_W) | PTE_COW;   // 只有原本可写的页才是 COW 页
+    // // //--------------------------
+
+    // if(mappages(new, i, PGSIZE, pa, flags) != 0)
+    //   goto err;
+
+    // // if(mappages(new, i, PGSIZE, pa, flags) != 0)
+    // //   goto err;                     // 子进程映射失败：回滚
+
+    // // *pte = PA2PTE(pa) | flags;      // 父进程同样改为只读共享
+    // //-----------------------------------------
+    // // if(flags & PTE_COW)
+    //   *pte = PA2PTE(pa) | flags;            // 父进程同样改为只读共享
+    // pgrefinc(pa);                   // 共享者 +1
   }
 
   sfence_vma();                     // 父页表权限刚被修改，刷新 TLB
@@ -515,6 +526,8 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(srcva);
+    if(va0 >= USYSCALL)      // USYSCALL 在 sz 之外，不作为系统调用缓冲区
+      return -1;
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
       // C2：lazy 页先分配；C3：COW 页本来可读，walkaddr 能直接拿到 PA
@@ -548,6 +561,8 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 
   while(got_null == 0 && max > 0){
     va0 = PGROUNDDOWN(srcva);
+    if(va0 >= USYSCALL)
+      return -1;
      pa0 = walkaddr(pagetable, va0);
      if(pa0 == 0){
        // C2：lazy 页（例如 exec 的参数字符串落在惰性页里）先分配
