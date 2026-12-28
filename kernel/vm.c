@@ -213,7 +213,8 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   //------------------------
   for(a = va; a < va + npages * PGSIZE; a += PGSIZE){
     if((pte = walk(pagetable, a, 0)) == 0)
-      panic("uvmunmap: walk");
+      // panic("uvmunmap: walk");
+      continue;
     if((*pte & PTE_V) == 0)
       continue;                               // C2：lazy 空洞，跳过
     if(PTE_FLAGS(*pte) == PTE_V)
@@ -353,11 +354,22 @@ uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 
     pa    = PTE2PA(*pte);
     flags = (PTE_FLAGS(*pte) & ~PTE_W) | PTE_COW;
+    // //----------------------------
+    // flags = PTE_FLAGS(*pte);
+    // if(flags & PTE_W)
+    //   flags = (flags & ~PTE_W) | PTE_COW;   // 只有原本可写的页才是 COW 页
+    // //--------------------------
 
     if(mappages(new, i, PGSIZE, pa, flags) != 0)
-      goto err;                     // 子进程映射失败：回滚
+      goto err;
 
-    *pte = PA2PTE(pa) | flags;      // 父进程同样改为只读共享
+    // if(mappages(new, i, PGSIZE, pa, flags) != 0)
+    //   goto err;                     // 子进程映射失败：回滚
+
+    // *pte = PA2PTE(pa) | flags;      // 父进程同样改为只读共享
+    //-----------------------------------------
+    // if(flags & PTE_COW)
+      *pte = PA2PTE(pa) | flags;            // 父进程同样改为只读共享
     pgrefinc(pa);                   // 共享者 +1
   }
 
@@ -431,14 +443,57 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
   while(len > 0){
     va0 = PGROUNDDOWN(dstva);
-    pte = walk(pagetable, va0, 0);
-    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+    if(va0 >= MAXVA)
       return -1;
+    pte = walk(pagetable, va0, 0);
+    
 
+  //   if(pte == 0 || (*pte & PTE_V) == 0 ){
+  //     // C2：尚未映射的 lazy 页，先分配再写
+  //     if(vmfault(pagetable, va0, 0) != 0)
+  //       return -1;
+  //     pte = walk(pagetable, va0, 0);
+  //   }
+  //   if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+  //       return -1;
+  //   if(*pte & PTE_COW){                 // 关键：内核写共享页前先复制
+  //     if(cowfault(pagetable, va0) != 0)
+  //       return -1;
+  //    pte = walk(pagetable, va0, 0);
+  //    if(pte == 0 || (*pte & PTE_V) == 0 )
+  //     return -1;
+  //   }
+
+  //   // 只读用户页（USYSCALL、text 等）不能作为 copyout 的目标
+  //   if((*pte & PTE_W) == 0)
+  //     return -1;
+
+  //   pa0 = PTE2PA(*pte);
+  //   n = PGSIZE - (dstva - va0);
+  //   if(n > len)
+  //     n = len;
+  //   memmove((void *)(pa0 + (dstva - va0)), src, n);
+  //   len -= n;  src += n;  dstva = va0 + PGSIZE;
+  // }
+  // return 0;
+
+
+    if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0){
+      // C2：尚未映射的 lazy 页，先分配再写
+      if(vmfault(pagetable, va0, 0) != 0)
+        return -1;
+      pte = walk(pagetable, va0, 0);
+      if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
+        return -1;
+    }
     if(*pte & PTE_COW){                 // 关键：内核写共享页前先复制
       if(cowfault(pagetable, va0) != 0)
       return -1;
     }
+
+    // 只读用户页（USYSCALL、text 等）不能作为 copyout 的目标
+    if((*pte & PTE_W) == 0)
+      return -1;
 
     pa0 = PTE2PA(*pte);
     n = PGSIZE - (dstva - va0);
@@ -462,9 +517,12 @@ copyin(pagetable_t pagetable, char *dst, uint64 srcva, uint64 len)
     va0 = PGROUNDDOWN(srcva);
     pa0 = walkaddr(pagetable, va0);
     if(pa0 == 0) {
-      if((pa0 = vmfault(pagetable, va0, 0)) == 0) {
+      // C2：lazy 页先分配；C3：COW 页本来可读，walkaddr 能直接拿到 PA
+      if(vmfault(pagetable, va0, 1) != 0)
         return -1;
-      }
+      pa0 = walkaddr(pagetable, va0);
+      if(pa0 == 0)
+        return -1;
     }
     n = PGSIZE - (srcva - va0);
     if(n > len)
@@ -490,9 +548,15 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 
   while(got_null == 0 && max > 0){
     va0 = PGROUNDDOWN(srcva);
-    pa0 = walkaddr(pagetable, va0);
-    if(pa0 == 0)
-      return -1;
+     pa0 = walkaddr(pagetable, va0);
+     if(pa0 == 0){
+       // C2：lazy 页（例如 exec 的参数字符串落在惰性页里）先分配
+       if(vmfault(pagetable, va0, 1) != 0)
+         return -1;
+       pa0 = walkaddr(pagetable, va0);
+       if(pa0 == 0)
+         return -1;
+     }
     n = PGSIZE - (srcva - va0);
     if(n > max)
       n = max;

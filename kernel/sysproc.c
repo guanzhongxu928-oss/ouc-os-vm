@@ -130,6 +130,11 @@ sys_uvmlookup(void)
     struct proc *p = myproc();
     pagetable_t pagetable = p->pagetable;
 
+    if(va >= MAXVA){
+        printf("VA 0x%lx: not mapped\n", va);
+        return 0;
+    }
+
     pte_t *pte = walk(pagetable, va, 0);
 
     if(pte == 0 || (*pte & PTE_V) == 0){

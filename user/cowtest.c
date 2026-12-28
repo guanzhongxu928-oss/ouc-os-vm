@@ -247,9 +247,9 @@ test_lazy_cow(void)
   char *p;
   int pid, st = 0;
 
-  p = sbrk(256 * PGSIZE);                       // 1 MB，仅访问少数页
-  if(p == (char*)-1){
-    fail("sbrk 失败");
+  p = sbrklazy(256 * PGSIZE);                   // 1 MB，仅访问少数页
+  if(p == (char*)-1){                     
+    fail("sbrklazy 失败");
     return;
   }
 

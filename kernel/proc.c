@@ -156,7 +156,8 @@ found:
   p->context.ra = (uint64)forkret;
   p->context.sp = p->kstack + PGSIZE;
 
-   printf("USYSCALL VA : %p\n", (void*)p->usyscall);
+  //  printf("USYSCALL VA : %p\n", (void*)p->usyscall);
+  printf("USYSCALL VA : 0x%lx\n", (uint64)USYSCALL);
   return p;
 }
 
