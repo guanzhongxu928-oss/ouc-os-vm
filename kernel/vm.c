@@ -198,15 +198,16 @@ uvmunmap(pagetable_t pagetable, uint64 va, uint64 npages, int do_free)
   if((va % PGSIZE) != 0)
     panic("uvmunmap: not aligned");
 
-  for(a = va; a < va + npages*PGSIZE; a += PGSIZE){
-    if((pte = walk(pagetable, a, 0)) == 0) // leaf page table entry allocated?
-      continue;   
-    if((*pte & PTE_V) == 0)  // has physical page been allocated?
-      continue;
-    if(do_free){
-      uint64 pa = PTE2PA(*pte);
-      kfree((void*)pa);
-    }
+  for(a = va; a < va + npages * PGSIZE; a += PGSIZE){
+    if((pte = walk(pagetable, a, 0)) == 0)
+      continue;                               // C2：整级页表尚未建立
+    if((*pte & PTE_V) == 0)
+      continue;                               // C2：lazy 空洞，跳过
+    if(PTE_FLAGS(*pte) == PTE_V)
+      panic("uvmunmap: not a leaf");
+
+    if(do_free)
+      kfree((void*)PTE2PA(*pte));             // C3：计数减一，而非直接回收
     *pte = 0;
   }
 }
@@ -296,26 +297,31 @@ uvmfree(pagetable_t pagetable, uint64 sz)
 int
 uvmcopy(pagetable_t old, pagetable_t new, uint64 sz)
 {
-  pte_t *pte;
+   pte_t *pte;
   uint64 pa, i;
   uint flags;
-  char *mem;
 
   for(i = 0; i < sz; i += PGSIZE){
     if((pte = walk(old, i, 0)) == 0)
-      continue;   // page table entry hasn't been allocated
+      continue;                     // C2：lazy 页可能尚未映射
     if((*pte & PTE_V) == 0)
-      continue;   // physical page hasn't been allocated
-    pa = PTE2PA(*pte);
+      continue;
+
+    pa    = PTE2PA(*pte);
     flags = PTE_FLAGS(*pte);
-    if((mem = kalloc()) == 0)
-      goto err;
-    memmove(mem, (char*)pa, PGSIZE);
-    if(mappages(new, i, PGSIZE, (uint64)mem, flags) != 0){
-      kfree(mem);
-      goto err;
-    }
+    if(flags & PTE_W)
+      //TODO: 只有原本可写的页才是 COW 页
+
+    //TODO: 子进程映射失败：回滚
+
+    //TODO: 父进程同样改为只读共享
+
+    //TODO: 共享者 +1
   }
+
+                   
+  //TODO: 父页表权限刚被修改，刷新 TLB
+
   return 0;
 
  err:
@@ -342,7 +348,7 @@ uvmclear(pagetable_t pagetable, uint64 va)
 int
 copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 {
-  uint64 n, va0, pa0;
+   uint64 n, va0, pa0;
   pte_t *pte;
 
   while(len > 0){
@@ -352,24 +358,25 @@ copyout(pagetable_t pagetable, uint64 dstva, char *src, uint64 len)
 
     pte = walk(pagetable, va0, 0);
     if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0){
-      if(vmfault(pagetable, va0, 0) != 0)
+      if(vmfault(pagetable, va0, 0) != 0)     // C2：lazy 页先分配
         return -1;
       pte = walk(pagetable, va0, 0);
       if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_U) == 0)
         return -1;
     }
 
-    if((*pte & PTE_W) == 0)
-      return -1;
+    //TODO: C3：内核写共享页前先复制
+    
+
+    //TODO:只读用户页（USYSCALL、text）不能写
+
 
     pa0 = PTE2PA(*pte);
     n = PGSIZE - (dstva - va0);
     if(n > len)
       n = len;
     memmove((void *)(pa0 + (dstva - va0)), src, n);
-    len -= n;
-    src += n;
-    dstva = va0 + PGSIZE;
+    len -= n;  src += n;  dstva = va0 + PGSIZE;
   }
   return 0;
 }
@@ -482,11 +489,25 @@ copyinstr(pagetable_t pagetable, char *dst, uint64 srcva, uint64 max)
 uint64
 vmfault(pagetable_t pagetable, uint64 va, int read)
 {
-  // TODO(C2): implement lazy allocation on page fault.
+
+  pte_t *pte;
+
+  if(va >= MAXVA)
+    return -1;
+
+  pte = walk(pagetable, va, 0);
   
-  // 获取当前进程，用于判断地址是否越界
+  if(pte != 0 && (*pte & PTE_V)){
+    //TODO:写一页 COW 页.填写if括号中的条件和return的返回值
+    if()       
+      return  ;
+    //TODO:其它情况：真正的非法访问。填写return返回值
+    return ;                          
+  }
+ 
+
+  //以下是c2代码不要动
   struct proc *p = myproc();
-  
   // 1. 判断故障地址是否合法
   // 如果地址超过了进程当前分配的内存大小 (p->sz)，或者超出了 RISC-V 的最大虚拟地址，说明是非法访问
   if(va >= p->sz || va >= MAXVA){
@@ -499,7 +520,7 @@ vmfault(pagetable_t pagetable, uint64 va, int read)
   va = PGROUNDDOWN(va);
 
   // 3. 判断页面是否存在有效映射 (查页表)
-  pte_t *pte = walk(pagetable, va, 0);
+  pte = walk(pagetable, va, 0);
   // 如果 PTE 存在，且 Valid 位为 1，说明已经映射过了（不应该走到这里）
   if(pte != 0 && (*pte & PTE_V))
     return -1; 
@@ -541,7 +562,7 @@ ismapped(pagetable_t pagetable, uint64 va)
   return 0;
 }
 
-// TODO: Print the page table.
+
 static void
 vmprint_walk(pagetable_t pagetable, int level)
 {
@@ -572,7 +593,7 @@ vmprint_walk(pagetable_t pagetable, int level)
 void
 vmprint(pagetable_t pagetable)
 {
-  // 删掉原代码里的 TODO 字样
+ 
   // 使用 %016lx 确保补齐 16 位（匹配示例中的 0x00000000...）
   printf("Printing the Page table 0x%016lx\n", (uint64)pagetable);
   
@@ -605,4 +626,32 @@ vmllookup(pagetable_t pagetable, uint64 va)
   
   // 5. 物理地址 = 物理页基址 + 页内偏移量
   return pa + (va & (PGSIZE - 1));
+}
+
+//TODO:cowfault实现
+uint64
+cowfault(pagetable_t pagetable, uint64 va)
+{
+  pte_t *pte = walk(pagetable, va, 0);
+  uint64 pa, flags;
+  char *mem;
+
+  if(pte == 0 || (*pte & PTE_V) == 0 || (*pte & PTE_COW) == 0)
+    return -1;
+
+  pa    = PTE2PA(*pte);
+  flags = (PTE_FLAGS(*pte) & ~PTE_COW) | PTE_W;
+
+                          
+  //TODO：内存不足：交给上层杀进程
+
+  //TODO： 复制旧页
+    
+  //TODO：直接改写 PTE，不能调用 mappages
+                      
+  //TODO：旧页引用计数减一
+
+  sfence_vma();
+
+  return 0;
 }

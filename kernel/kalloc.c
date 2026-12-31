@@ -21,6 +21,8 @@ struct run {
 struct {
   struct spinlock lock;
   struct run *freelist;
+  //TODO:添加每个物理页的引用计数，0表示空闲
+  
 } kmem;
 
 void
@@ -47,16 +49,22 @@ void
 kfree(void *pa)
 {
   struct run *r;
+  uint64 idx;
 
   if(((uint64)pa % PGSIZE) != 0 || (char*)pa < end || (uint64)pa >= PHYSTOP)
     panic("kfree");
 
-  // Fill with junk to catch dangling refs.
-  memset(pa, 1, PGSIZE);
-
-  r = (struct run*)pa;
-
   acquire(&kmem.lock);
+  idx = (uint64)pa / PGSIZE;
+  if(kmem.ref[idx] > 1){
+    //TODO:还有别的页表在用，不能回收
+
+    release(&kmem.lock);
+    return;
+  }
+  kmem.ref[idx] = 0;
+  memset(pa, 1, PGSIZE);
+  r = (struct run*)pa;
   r->next = kmem.freelist;
   kmem.freelist = r;
   release(&kmem.lock);
@@ -68,15 +76,31 @@ kfree(void *pa)
 void *
 kalloc(void)
 {
-  struct run *r;
+   struct run *r;
 
   acquire(&kmem.lock);
   r = kmem.freelist;
-  if(r)
+  if(r){
     kmem.freelist = r->next;
+    //TODO:新页从 1 开始
+
+  }
   release(&kmem.lock);
 
   if(r)
-    memset((char*)r, 5, PGSIZE); // fill with junk
+    memset((char*)r, 5, PGSIZE);
   return (void*)r;
 }
+
+
+//TODO:建立一个共享映射时调用：引用计数加一
+void
+pgrefinc(uint64 pa)
+{
+  if(pa % PGSIZE || pa < KERNBASE || pa >= PHYSTOP)
+    panic("pgrefinc");
+  acquire(&kmem.lock);
+    kmem.ref[pa / PGSIZE]++;
+  release(&kmem.lock);
+}
+
